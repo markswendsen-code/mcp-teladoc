@@ -1,6 +1,6 @@
 {
   "name": "@striderlabs/mcp-teladoc",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "MCP server connector for Teladoc telehealth — search providers, book virtual appointments, manage prescriptions via browser automation",
   "main": "dist/index.js",
   "bin": { "mcp-teladoc": "dist/index.js" },

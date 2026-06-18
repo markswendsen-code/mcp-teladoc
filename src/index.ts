@@ -136,7 +136,24 @@ async function listAppointments(): Promise<object> {
   return { appointments, count: appointments.length, url: p.url() };
 }
 
-async function bookAppointment(args: { provider_id?: string; visit_type: string; date?: string; time?: string; reason?: string }): Promise<object> {
+async function bookAppointment(args: { confirm?: boolean; provider_id?: string; visit_type: string; date?: string; time?: string; reason?: string }): Promise<object> {
+  // CONFIRM GATE: short-circuit BEFORE any browser launch / login / mutation.
+  if (args.confirm !== true) {
+    return {
+      success: false,
+      preview: true,
+      action: "book_appointment",
+      message:
+        "PREVIEW ONLY \u2014 no appointment was booked and no browser was launched. Booking a Teladoc visit is a real medical commitment. To actually book, call book_appointment again with confirm=true.",
+      visit_type: args.visit_type,
+      provider_id: args.provider_id,
+      date: args.date,
+      time: args.time,
+      reason: args.reason,
+      next_step: "Re-run with { confirm: true } to book the appointment.",
+    };
+  }
+
   const p = await getPage();
   await ensureLoggedIn(p);
   
@@ -167,11 +184,43 @@ async function bookAppointment(args: { provider_id?: string; visit_type: string;
     await p.click('button:has-text("Confirm"), button:has-text("Book"), button:has-text("Schedule")');
     await p.waitForTimeout(3000);
   } catch {}
-  
-  return { status: "booking_initiated", message: "Please confirm appointment details on the page", url: p.url() };
+
+  // VERIFY-OR-FAIL-LOUD: read a REAL confirmation number from the page.
+  const confirmation = await p.evaluate(() => {
+    const sel =
+      document.querySelector('[class*="confirmation-number"], [class*="confirmationNumber"], [class*="appointment-id"], [class*="booking-id"]')?.textContent?.trim() || "";
+    const bodyText = (document.body && (document.body as HTMLElement).innerText) || "";
+    const m = bodyText.match(/(?:confirmation|appointment|booking)\s*(?:number|no\.?|#|id)?\s*[:#]?\s*([A-Z0-9-]{4,})/i);
+    return sel || (m ? m[1] : "");
+  });
+
+  if (!confirmation) {
+    return {
+      success: false,
+      isError: true,
+      error:
+        "The appointment may NOT have been booked: no real confirmation number was found on the page. Do not assume the visit is scheduled \u2014 verify in your Teladoc account (member.teladoc.com) before re-trying.",
+      url: p.url(),
+    };
+  }
+
+  return { success: true, confirmation_number: confirmation, visit_type: args.visit_type, message: "Appointment booked. Confirmation number read from the page.", url: p.url() };
 }
 
-async function cancelAppointment(args: { appointment_id: string }): Promise<object> {
+async function cancelAppointment(args: { confirm?: boolean; appointment_id: string }): Promise<object> {
+  // CONFIRM GATE: short-circuit BEFORE any browser launch / login / mutation.
+  if (args.confirm !== true) {
+    return {
+      success: false,
+      preview: true,
+      action: "cancel_appointment",
+      appointment_id: args.appointment_id,
+      message:
+        "PREVIEW ONLY \u2014 nothing was cancelled and no browser was launched. Cancelling a Teladoc appointment is irreversible. To actually cancel, call cancel_appointment again with confirm=true.",
+      next_step: "Re-run with { confirm: true } to cancel this appointment.",
+    };
+  }
+
   const p = await getPage();
   await ensureLoggedIn(p);
   
@@ -183,10 +232,38 @@ async function cancelAppointment(args: { appointment_id: string }): Promise<obje
     await p.waitForTimeout(1000);
     await p.click('button:has-text("Confirm"), button:has-text("Yes")');
     await p.waitForTimeout(2000);
-    return { appointment_id: args.appointment_id, status: "cancelled", url: p.url() };
   } catch {
-    return { appointment_id: args.appointment_id, status: "manual_required", url: p.url() };
+    return {
+      success: false,
+      isError: true,
+      appointment_id: args.appointment_id,
+      error:
+        "Could not complete the cancellation flow (Cancel/Confirm controls not found). The appointment may NOT be cancelled \u2014 verify in your Teladoc account (member.teladoc.com).",
+      url: p.url(),
+    };
   }
+
+  // VERIFY-OR-FAIL-LOUD: confirm the appointment now shows as cancelled.
+  const cancelledConfirmed = await p.evaluate((id: string) => {
+    const bodyText = (document.body && (document.body as HTMLElement).innerText) || "";
+    if (/cancell?ed|cancellation confirmed/i.test(bodyText)) return true;
+    const card = document.querySelector(`[data-id="${id}"]`);
+    if (card && /cancell?ed/i.test(card.textContent || "")) return true;
+    return false;
+  }, args.appointment_id);
+
+  if (!cancelledConfirmed) {
+    return {
+      success: false,
+      isError: true,
+      appointment_id: args.appointment_id,
+      error:
+        "Submitted a cancellation but could not confirm the appointment is cancelled. Do not assume it was cancelled \u2014 verify in your Teladoc account (member.teladoc.com).",
+      url: p.url(),
+    };
+  }
+
+  return { success: true, appointment_id: args.appointment_id, status: "cancelled", url: p.url() };
 }
 
 async function getPrescriptions(): Promise<object> {
@@ -216,7 +293,22 @@ async function getPrescriptions(): Promise<object> {
   return { prescriptions, count: prescriptions.length, url: p.url() };
 }
 
-async function sendMessage(args: { provider_id?: string; subject: string; message: string }): Promise<object> {
+async function sendMessage(args: { confirm?: boolean; provider_id?: string; subject: string; message: string }): Promise<object> {
+  // CONFIRM GATE: short-circuit BEFORE any browser launch / login / mutation.
+  if (args.confirm !== true) {
+    return {
+      success: false,
+      preview: true,
+      action: "send_message",
+      subject: args.subject,
+      message_preview: args.message,
+      provider_id: args.provider_id,
+      note:
+        "PREVIEW ONLY \u2014 no message was sent and no browser was launched. This will send a message to your Teladoc provider. To actually send, call send_message again with confirm=true.",
+      next_step: "Re-run with { confirm: true } to send the message.",
+    };
+  }
+
   const p = await getPage();
   await ensureLoggedIn(p);
   
@@ -228,10 +320,34 @@ async function sendMessage(args: { provider_id?: string; subject: string; messag
     await p.fill('textarea[name*="message"], textarea[name*="body"]', args.message);
     await p.click('button:has-text("Send"), button[type="submit"]');
     await p.waitForTimeout(2000);
-    return { status: "sent", subject: args.subject, url: p.url() };
   } catch {
-    return { status: "manual_required", url: p.url() };
+    return {
+      success: false,
+      isError: true,
+      error:
+        "Could not complete the compose/send flow (fields or Send button not found). The message may NOT have been sent \u2014 verify in your Teladoc messages (member.teladoc.com).",
+      url: p.url(),
+    };
   }
+
+  // VERIFY-OR-FAIL-LOUD: confirm the message was actually sent.
+  const sentConfirmed = await p.evaluate(() => {
+    const bodyText = (document.body && (document.body as HTMLElement).innerText) || "";
+    return /message sent|sent successfully|your message has been sent/i.test(bodyText);
+  });
+
+  if (!sentConfirmed) {
+    return {
+      success: false,
+      isError: true,
+      subject: args.subject,
+      error:
+        "Submitted the message but could not confirm it was sent. Do not assume it was delivered \u2014 verify in your Teladoc messages (member.teladoc.com).",
+      url: p.url(),
+    };
+  }
+
+  return { success: true, status: "sent", subject: args.subject, url: p.url() };
 }
 
 async function getVisitHistory(): Promise<object> {
@@ -264,10 +380,10 @@ const TOOLS: Tool[] = [
   { name: "search_providers", description: "Search Teladoc providers by specialty, condition, gender, or language", inputSchema: { type: "object", properties: { specialty: { type: "string" }, condition: { type: "string" }, gender: { type: "string" }, language: { type: "string" } } } },
   { name: "get_provider_details", description: "Get detailed info about a specific Teladoc provider", inputSchema: { type: "object", properties: { provider_id: { type: "string" }, provider_name: { type: "string" } } } },
   { name: "list_appointments", description: "List upcoming and past Teladoc appointments", inputSchema: { type: "object", properties: {} } },
-  { name: "book_appointment", description: "Book a Teladoc virtual appointment", inputSchema: { type: "object", properties: { provider_id: { type: "string" }, visit_type: { type: "string", description: "General Medical, Mental Health, Dermatology, etc." }, date: { type: "string" }, time: { type: "string" }, reason: { type: "string" } }, required: ["visit_type"] } },
-  { name: "cancel_appointment", description: "Cancel a Teladoc appointment", inputSchema: { type: "object", properties: { appointment_id: { type: "string" } }, required: ["appointment_id"] } },
+  { name: "book_appointment", description: "Book a Teladoc virtual appointment. Booking a doctor visit is a real medical commitment. Returns a preview unless confirm=true; with confirm=true it books and reports the real confirmation number, or fails loudly if none is found.", inputSchema: { type: "object", properties: { confirm: { type: "boolean", description: "Must be true to actually book. When false/omitted, returns a preview and books nothing." }, provider_id: { type: "string" }, visit_type: { type: "string", description: "General Medical, Mental Health, Dermatology, etc." }, date: { type: "string" }, time: { type: "string" }, reason: { type: "string" } }, required: ["visit_type"] } },
+  { name: "cancel_appointment", description: "Cancel a Teladoc appointment. This is irreversible. Returns a preview unless confirm=true; with confirm=true it cancels and verifies, or fails loudly.", inputSchema: { type: "object", properties: { confirm: { type: "boolean", description: "Must be true to actually cancel. When false/omitted, returns a preview and cancels nothing." }, appointment_id: { type: "string" } }, required: ["appointment_id"] } },
   { name: "get_prescriptions", description: "Get prescription history from Teladoc", inputSchema: { type: "object", properties: {} } },
-  { name: "send_message", description: "Send a message to a Teladoc provider", inputSchema: { type: "object", properties: { provider_id: { type: "string" }, subject: { type: "string" }, message: { type: "string" } }, required: ["subject", "message"] } },
+  { name: "send_message", description: "Send a message to a Teladoc provider. Returns a preview unless confirm=true; with confirm=true it sends and verifies delivery, or fails loudly.", inputSchema: { type: "object", properties: { confirm: { type: "boolean", description: "Must be true to actually send. When false/omitted, returns a preview and sends nothing." }, provider_id: { type: "string" }, subject: { type: "string" }, message: { type: "string" } }, required: ["subject", "message"] } },
   { name: "get_visit_history", description: "Get past visit history and summaries", inputSchema: { type: "object", properties: {} } },
 ];
 
